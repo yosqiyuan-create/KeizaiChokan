@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>経済朝刊</title>
+<meta name="theme-color" content="#f6f5f1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#14161a" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="経済朝刊">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple180.png">
+<link rel="icon" type="image/png" href="icons/icon192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="mast">
+  <div class="mast-row">
+    <h1>経済朝刊</h1>
+    <span class="by">by Urushihara <span id="ver"></span></span>
+  </div>
+  <div class="mast-row tools">
+    <p id="date" class="date"></p>
+    <button id="latestBtn" type="button" class="btn main">最新</button>
+    <button id="updateBtn" type="button" class="btn">更新</button>
+  </div>
+</header>
+
+<section id="markets" class="markets" aria-label="市場の相場"></section>
+
+<div id="trouble" class="trouble" hidden>
+  <span id="troubleText"></span>
+  <button id="troubleBtn" type="button">理由</button>
+</div>
+
+<nav id="nav" class="nav" aria-label="面"></nav>
+<main id="page"></main>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<dialog id="errDlg" aria-labelledby="errTitle">
+  <h2 id="errTitle">取れなかった理由</h2>
+  <textarea id="errText" readonly aria-labelledby="errTitle"></textarea>
+  <div class="dlg-row">
+    <button id="copyBtn" type="button" class="btn main">全文をコピー</button>
+    <button id="closeBtn" type="button" class="btn">閉じる</button>
+  </div>
+</dialog>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,57 @@
+name: 記事と相場を集める
+
+on:
+  push:
+    branches-ignore: [data]
+  schedule:
+    # 日本時間の1日中、15分ごと（GitHubの混み具合で遅れることがある）
+    - cron: '4,19,34,49 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: collect
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 前回の記事を取り出す
+        run: |
+          mkdir -p out
+          if git fetch --depth 1 origin data; then
+            for f in news.json store.json; do
+              git show "FETCH_HEAD:$f" > "out/$f" || rm -f "out/$f"
+            done
+          fi
+
+      - name: 集める
+        run: python3 scripts/collect.py --out out
+
+      - name: dataブランチに置く
+        run: |
+          cd out
+          git init -q -b data
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add news.json store.json
+          git commit -q -m "news $(date -u +%FT%TZ)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" \
+            push -q --force "https://github.com/${GITHUB_REPOSITORY}.git" data
+        env:
+          TOKEN: ${{ github.token }}
+
+      # 60日間更新がないとGitHubが定期実行を止めるため、毎回有効にし直す
+      - name: 定期実行を続ける
+        if: always()
+        continue-on-error: true
+        run: gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/collect.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}
