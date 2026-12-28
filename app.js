@@ -1,15 +1,16 @@
 'use strict';
-const VERSION = '1.0.1';
+const VERSION = '1.0.2';
 const SECTIONS = [['front', '1面'], ['keizai', '経済'], ['kigyo', '企業'], ['shijo', '市場'],
-  ['seiji', '政治'], ['kokusai', '国際'], ['shakai', '社会']];
-const K = { news: 'kc.news', read: 'kc.read', base: 'kc.base', live: 'kc.live' };
+  ['seiji', '政治'], ['kokusai', '国際'], ['world', '海外'], ['shakai', '社会']];
+const K = { news: 'kc.news', read: 'kc.read', base: 'kc.base', live: 'kc.live', raw: 'kc.world', tr: 'kc.tr' };
 const STALE_MIN = 20;       // 取ってからこれだけたった相場は、今の値として出さない
-const FIRST_MS = 2500;      // 「最新」を押してから、遅い所を待つ時間の上限
+const AUTO_MS = 180000;    // 開いている間に、自動で取り直す間隔
+const FIRST_MS = 1500;      // 「最新」を押してから、遅い所を待つ時間の上限
 const $ = id => document.getElementById(id);
 
 let news = null, tab = 'front', busy = false, appErrors = [], failed = [], pending = false, fresh = new Set();
 let runs = 0;
-let base = load('kc.base', null), live = load('kc.live', {});
+let base = load('kc.base', null), live = load('kc.live', {}), rawWorld = load('kc.world', {}), memo = load('kc.tr', {}), region = 'all';
 let read = load(K.read, {});
 
 /* ---------- iPhoneの中の記録 ---------- */
@@ -71,50 +72,80 @@ function build(quotes) {
     if (!c.length) return { ...q, ok: false };
     return quotes[q.id] ? c[0] : c.sort((x, y) => y.ts - x.ts)[0];
   });
-  return { generated: now, articles: mergeNews(b, Object.values(live).flat()), sources: b.sources, markets };
+  return { generated: now, articles: mergeNews(b, Object.values(live).flat()), sources: b.sources, markets, world: old.world };
 }
 
 async function refresh(byButton) {
   if (busy) return;
-  const run = ++runs;
+  const run = ++runs, now = () => run === runs;
   busy = true; pending = false;
   const errs = [], ng = [], quotes = {};
   const btn = $('latestBtn'); btn.classList.remove('has-new'); btn.disabled = true; btn.textContent = '取得中';
-  const shown = new Set(news ? news.articles.flatMap(ids) : []), first = !news;
-  let got = 0, newsOk = 0;
-  try { await ready(); } catch (e) { errs.push(`【アプリの部品】\n${e.message}`); }
-  if (first && base && R && run === runs) { news = build(quotes); render(); }
-  const task = (name, p, quiet) => p.then(() => { got++; }, e => { if (!quiet) ng.push(name); errs.push(`【${name}】\n${new Date().toLocaleString('ja-JP')}\n${e.message}`); });
-  const qs = Promise.all(LIVE_QUOTES.map(q => task('相場 ' + q.name, getLiveQuote(q).then(m => { quotes[q.id] = m; }))))
-    .then(() => { if (news && run === runs) { news.markets = build(quotes).markets; renderMarkets(); } });   // 相場は届きしだい出す
+  const shown = new Set(news ? allArts().flatMap(ids) : []), first = !news;
+  const isNew = a => !first && !ids(a).some(i => shown.has(i));
+  let newsOk = 0;
+  appErrors = errs; failed = ng;
+  const task = (name, p, quiet) => p.catch(e => { if (!quiet) ng.push(name); errs.push(`【${name}】\n${new Date().toLocaleString('ja-JP')}\n${e.message}`); });
+
+  // 全部を同時に取りに行き、届いた物から画面に出す
+  const setup = task('アプリの部品', ready()).then(() => { if (first && base && R && now()) { news = build(quotes); render(); } });
+  LIVE_QUOTES.map(q => task('相場 ' + q.name, getLiveQuote(q).then(m => {
+    quotes[q.id] = m;
+    if (news && now()) { news.markets = build(quotes).markets; renderMarkets(); store(K.news, news); }
+  })).then(() => { if (now()) renderTrouble(); }));
   const main = LIVE.filter(s => !s.extra).map(s => task(s.name, getLiveNews(s).then(l => { live[s.id] = l; newsOk++; })));
   const rest = [...LIVE.filter(s => s.extra).map(s => task(s.name, getLiveNews(s).then(l => { live[s.id] = l; }), true)),
     task('自動収集の記事', getBase(), true)];
+  const world = refreshWorld(task, ng, errs, now, isNew);
+
   const show = () => {
     if (!R || (!base && !Object.values(live).flat().length)) return;
     news = build(quotes);
-    if (!first) fresh = new Set(news.articles.filter(a => !ids(a).some(i => shown.has(i))).map(a => a.id));
+    fresh = new Set(allArts().filter(isNew).map(a => a.id));
     store(K.live, live); store(K.news, news);
   };
-  const paint = () => {
-    appErrors = errs; failed = ng;
+  const paint = top => {
     // 読んでいる途中で並びが変わらないよう、下まで進んでいる時は「最新」に印だけ付ける
-    if (byButton || first || scrollY < 200) { render(); pending = false; }
+    if (top || first || scrollY < 200) { render(); pending = false; }
     else { pending = fresh.size > 0; btn.classList.toggle('has-new', pending); renderHead(); renderMarkets(); renderTrouble(); }
   };
-  const every = Promise.all([qs, ...main, ...rest]);
-  await Promise.race([every, new Promise(r => setTimeout(r, FIRST_MS))]);
-  show(); paint();
-  btn.disabled = false; btn.textContent = '最新';
-  if (byButton) {
-    scrollTo(0, 0);
-    toast(newsOk ? `${F.hm.format(new Date())}の紙面です（新着${fresh.size}本）` : '新しい記事が取れません。前回の記事を出しています');
-  }
-  busy = false; renderMarkets();
-  const done = got + errs.length;
-  await every;
-  // 時間内に届かなかった分を足す。その間に「最新」がもう一度押されていたら、そちらに任せる
-  if (got + errs.length > done && run === runs) { show(); byButton = false; paint(); }
+  await setup;
+  await Promise.race([Promise.all(main), wait(FIRST_MS)]);
+  show(); if (byButton) scrollTo(0, 0); paint(byButton);
+  const n = newsOk;
+  btn.disabled = false; btn.textContent = '最新'; busy = false; renderMarkets();
+  if (byButton) toast(newsOk ? `${F.hm.format(new Date())}の紙面です（新着${news.articles.filter(isNew).length}本）` : '新しい記事が取れません。前回の記事を出しています');
+  // 遅れて届いた分は、あとから足す。その間に「最新」がもう一度押されていたら、そちらに任せる
+  const stamp = base && base.generated;
+  await Promise.all([...main, ...rest]);
+  if (now()) { show(); if (newsOk > n || (base && base.generated) !== stamp) paint(false); else { renderHead(); renderNav(); renderTrouble(); } }
+  await world;
+}
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+/* 海外の新聞：届いた見出しを地域に分け、訳がある物から出す */
+async function refreshWorld(task, ng, errs, now, isNew) {
+  const jobs = WORLD.map(s => task('海外 ' + s.m, getWorld(s).then(l => { rawWorld[s.a] = l; })));
+  const put = async () => {
+    const w = pickWorld(Object.values(rawWorld).flat());
+    if (!REGIONS.some(([r]) => w[r].length)) return;
+    const tr = await translateWorld(w, memo);
+    if (!now()) return;
+    if (tr.missing && !ng.includes('翻訳')) ng.push('翻訳');
+    if (tr.errs.length) errs.push(`【翻訳】\n${tr.errs.join('\n')}`);
+    while (!news) await wait(50);
+    news.world = w;
+    for (const a of allArts()) if (isNew(a)) fresh.add(a.id);
+    renderWorld(); renderNav(); renderHead(); renderTrouble();
+    const e = Object.entries(memo); if (e.length > 600) memo = Object.fromEntries(e.sort((x, y) => y[1][2] - x[1][2]).slice(0, 400));
+    store(K.tr, memo); store(K.raw, rawWorld); store(K.news, news);
+  };
+  let done = false;
+  const all = Promise.all(jobs).then(() => { done = true; });
+  await Promise.race([all, wait(1500)]);
+  const early = !done;
+  await put();
+  if (early) { await all; if (now()) await put(); }
 }
 
 /* ---------- 画面 ---------- */
@@ -122,7 +153,8 @@ function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.
 const ids = a => [a.id, ...(a.also || []).map(x => x.id)];
 const isRead = a => ids(a).some(i => read[i]);
 const inSec = s => s === 'front' ? news.articles.filter(a => a.front).sort((a, b) => a.front - b.front)
-  : news.articles.filter(a => a.s === s);
+  : s === 'world' ? REGIONS.flatMap(([r]) => (news.world || {})[r] || []) : news.articles.filter(a => a.s === s);
+const allArts = () => news.articles.concat(inSec('world'));
 
 function render() {
   renderHead(); renderMarkets(); renderTrouble(); renderNav(); renderPage();
@@ -133,8 +165,8 @@ function renderHead() {
   const d = $('date'); d.textContent = '';
   d.append(el('b', '', F.day.format(new Date())));
   if (news) {
-    const n = news.articles.filter(isRead).length;
-    d.append(`${when(news.generated)}更新　読了 ${n}/${news.articles.length}`);
+    const n = allArts().filter(isRead).length;
+    d.append(`${when(news.generated)}更新　読了 ${n}/${allArts().length}`);
   }
 }
 
@@ -193,11 +225,21 @@ function go(k) {
 function card(a, lead) {
   const c = el('a', 'art' + (lead ? ' lead' : '') + (isRead(a) ? ' read' : ''));
   c.href = /^https?:/.test(a.u) ? a.u : '#'; c.target = '_blank'; c.rel = 'noopener';
-  c.append(el('h3', '', a.t));
-  if (a.d) c.append(el('p', '', a.d));
+  const world = a.s === 'world', body = world ? (a.j ? a.e : a.d) : a.d;
+  const h = el('h3', '', world && a.j ? a.j : a.t);
+  if (a.i) {
+    const box = el('div', 'pic'), img = el('img');
+    img.alt = ''; img.decoding = 'async'; img.loading = lead ? 'eager' : 'lazy';
+    img.onerror = () => { box.remove(); c.classList.remove('has-pic'); };   // 写真が消えている時は、見出しだけにする
+    img.src = a.i; box.append(img); c.classList.add('has-pic');
+    c.append(box);
+  }
+  c.append(h);
+  if (body) c.append(el('p', '', body));
   const m = el('div', 'meta');
   if (fresh.has(a.id)) m.append(el('span', 'new', '新着'));
   m.append(el('span', '', a.m), el('span', '', when(a.ts)));
+  if (world) m.append(el('span', '', a.j ? '翻訳' : '原文'));
   if (a.free) m.append(el('span', 'free', '無料で全文'));
   const others = [...new Set((a.also || []).map(x => x.m))].filter(x => x !== a.m);
   if (others.length) m.append(el('span', '', `ほか ${others.slice(0, 3).join('、')}${others.length > 3 ? `など${others.length}媒体` : ''}`));
@@ -217,9 +259,36 @@ function card(a, lead) {
 }
 function head(name, right) { const h = el('div', 'sec-h'); h.append(el('h2', '', name), el('span', '', right)); return h; }
 
+function worldBox() {
+  const box = el('div'); box.id = 'world';
+  const regions = REGIONS.map(([r, n]) => [r, n, (news.world || {})[r] || []]).filter(x => x[2].length);
+  if (tab === 'front') {
+    if (!regions.length) return box;
+    const all = regions.flatMap(x => x[2]), more = el('button', 'more', `海外面をぜんぶ見る（${all.length}本）`);
+    more.type = 'button'; more.onclick = () => { region = 'all'; go('world'); scrollTo(0, $('nav').offsetTop); };
+    box.append(head('海外', `${all.length}本`));
+    for (const [, n, l] of regions) box.append(el('div', 'region', n), card(l[0]));
+    box.append(more);
+    return box;
+  }
+  const chips = el('div', 'chips');
+  for (const [r, n] of [['all', 'すべて'], ...REGIONS]) {
+    const b = el('button', '', n); b.type = 'button'; b.setAttribute('aria-pressed', String(r === region));
+    b.onclick = () => { region = r; renderWorld(); };
+    chips.append(b);
+  }
+  box.append(chips);
+  const show = regions.filter(x => region === 'all' || x[0] === region);
+  for (const [, n, l] of show) box.append(head(n, `${l.length}本`), ...l.map((a, i) => card(a, i === 0)));
+  if (!show.length) box.append(el('div', 'empty', regions.length || !busy ? 'この地域の記事はまだありません' : '記事を取っています'));
+  return box;
+}
+function renderWorld() { const b = $('world'); if (b) b.replaceWith(worldBox()); }
+
 function renderPage() {
   const page = $('page'); page.textContent = '';
   if (!news) { page.append(el('div', 'empty', busy ? '記事を取っています' : '記事がまだありません。「最新」を押してください')); return; }
+  if (tab === 'world') { page.append(worldBox()); return; }
   const name = Object.fromEntries(SECTIONS)[tab], list = inSec(tab);
   if (tab !== 'front') {
     page.append(head(name + '面', `${list.length}本`), ...list.map((a, i) => card(a, i === 0)));
@@ -228,6 +297,7 @@ function renderPage() {
   }
   page.append(...list.map((a, i) => card(a, i === 0)));
   for (const [k, n] of SECTIONS.slice(1)) {
+    if (k === 'world') { page.append(worldBox()); continue; }
     const all = inSec(k), pick = all.filter(a => !a.front).slice(0, 5);
     if (!all.length) continue;
     const more = el('button', 'more', `${n}面をぜんぶ見る（${all.length}本）`); more.type = 'button';
@@ -262,7 +332,12 @@ const sw = navigator.serviceWorker;
 if (sw) {
   sw.register('sw.js', { updateViaCache: 'none' }).then(r => {
     reg = r;
-    const mark = () => { if (r.waiting && sw.controller) $('updateBtn').classList.add('has-new'); };
+    const mark = () => {
+      if (!r.waiting || !sw.controller) return;
+      // 開いたばかりで、まだ読み始めていない時は、押さなくても新しい版にする
+      if (performance.now() < 8000 && scrollY < 50) { applying = true; r.waiting.postMessage('skipWaiting'); }
+      else $('updateBtn').classList.add('has-new');
+    };
     mark();
     r.addEventListener('updatefound', () => { const w = r.installing; if (w) w.addEventListener('statechange', mark); });
   }).catch(e => { note('アプリの保存ができません', e); renderTrouble(); });
@@ -298,5 +373,6 @@ busy = true; render(); busy = false;   // 前回の紙面をすぐ出してか�
 refresh(false);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
-  if (!news || Date.now() / 1000 - news.generated > 120) refresh(false);
+  if (!news || Date.now() / 1000 - news.generated > 60) refresh(false);
 });
+setInterval(() => { if (document.visibilityState === 'visible') refresh(false); }, AUTO_MS);

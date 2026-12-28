@@ -34,6 +34,7 @@ async function getText(url, ms, headers) {
   } finally { clearTimeout(timer); }
 }
 
+const photo = u => (/^https:\/\//.test(u || '') && !u.includes('/default.') ? u : '');
 const bare = u => u.replace(/[?#].*/, '');
 async function articleId(u) {   // collect.py の aid() と同じ番号になる
   const h = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(bare(u)));
@@ -53,11 +54,11 @@ async function getLiveNews(src) {
     const j = JSON.parse(await getText(`https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?limit=100&filter=posts_no_replies&actor=${src.actor}`, 5000));
     for (const { post, reason } of j.feed || []) {
       const x = post && post.embed && post.embed.external;
-      if (x && !reason) raw.push({ t: x.title, d: x.description, u: x.uri, ts: Date.parse(post.record.createdAt) / 1000 });
+      if (x && !reason) raw.push({ t: x.title, d: x.description, u: x.uri, i: x.thumb, ts: Date.parse(post.record.createdAt) / 1000 });
     }
   } else {
     const j = JSON.parse(await getText(`https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(src.rss)}`, 5000));
-    for (const x of j.items || []) raw.push({ t: x.title, d: x.description, u: x.link, ts: Date.parse(x.pubDate.replace(' ', 'T') + 'Z') / 1000 });
+    for (const x of j.items || []) raw.push({ t: x.title, d: x.description, u: x.link, i: x.thumbnail || (x.enclosure || {}).link, ts: Date.parse(x.pubDate.replace(' ', 'T') + 'Z') / 1000 });
   }
   const seen = new Set(), out = [];
   for (const x of raw) {
@@ -67,7 +68,7 @@ async function getLiveNews(src) {
     const u = src.actor ? bare(x.u) : x.u, id = await articleId(u);
     if (seen.has(id)) continue;
     seen.add(id);
-    out.push({ id, t, d: brief(x.d) === t ? '' : brief(x.d), u, ts: Math.floor(x.ts), src: src.id });
+    out.push({ id, t, d: brief(x.d) === t ? '' : brief(x.d), u, ts: Math.floor(x.ts), src: src.id, i: photo(x.i) });
   }
   if (!raw.length) throw new Error(`取りに行った先：${src.name}\n理由：返事に記事が入っていません`);
   return out;
@@ -131,8 +132,10 @@ function mergeNews(base, live) {
   const add = [];
   for (const it of live) {
     const src = srcs[it.src];
-    if (!src || byId.has(it.id) || R.soft.test(nfkc(it.t)) || (src.econ && !isEcon(it))) continue;
-    add.push({ id: it.id, t: it.t, d: it.d, u: it.u, m: src.media, ts: it.ts, free: src.free, rank: src.rank, pick: src.pick || 0, src, also: [], live: 1 });
+    const have = byId.get(it.id);
+    if (have && !have.i && it.i && have.m === (src && src.media)) have.i = it.i;
+    if (!src || have || R.soft.test(nfkc(it.t)) || (src.econ && !isEcon(it))) continue;
+    add.push({ id: it.id, t: it.t, d: it.d, u: it.u, i: it.i, m: src.media, ts: it.ts, free: src.free, rank: src.rank, pick: src.pick || 0, src, also: [], live: 1 });
   }
   add.sort((a, b) => a.rank - b.rank || b.ts - a.ts);
   const all = arts.concat(add), df = new Map();
@@ -178,7 +181,7 @@ function mergeNews(base, live) {
     if (top !== a) {
       if (!a.also.some(y => y.id === a.id)) a.also.push({ id: a.id, m: a.m, u: a.u, dup: a.m === top.m ? 1 : 0 });
       a.also = a.also.filter(y => y.id !== top.id);
-      Object.assign(a, { id: top.id, t: top.t, d: top.d || a.d, u: top.u, m: top.m, free: top.free, ts: top.ts });
+      Object.assign(a, { id: top.id, t: top.t, d: top.d || a.d, u: top.u, i: top.i || (top.m === a.m ? a.i : ''), m: top.m, free: top.free, ts: top.ts });
       a.p = (a.p || 0) + 1;
     }
     const text = nfkc(a.t), big = R.big.some(w => text.includes(w));
@@ -193,14 +196,14 @@ function mergeNews(base, live) {
       a.p = p;
     }
     out.push({ id: a.id, t: a.t, d: a.d, u: a.u, m: a.m, ts: a.ts, s: a.s, free: a.free, p: Math.round(a.p * 10) / 10,
-      ...(a.main ? { main: 1 } : {}), ...(a.also.length ? { also: a.also } : {}) });
+      ...(a.i ? { i: a.i } : {}),      ...(a.main ? { main: 1 } : {}), ...(a.also.length ? { also: a.also } : {}) });
   }
   out.sort((a, b) => b.p - a.p);
   const count = {}, per = {}, limit = { keizai: 4, kigyo: 3, shijo: 2, seiji: 2, kokusai: 3, shakai: 1 };
   let front = 0;
   const keep = out.filter(a => (count[a.s] = (count[a.s] || 0) + 1) <= (a.s === 'shakai' ? 12 : 60));
   // 経済の新聞なので、社会の記事は1面の頭に来ないよう順番を下げる
-  const forFront = a => a.p - (a.s === 'shakai' ? 8 : 0);
+  const forFront = a => a.p - (a.s === 'shakai' ? 8 : 0) + (a.i ? 1.5 : 0);   // 写真のある記事を少し前に
   for (const a of [...keep].sort((x, y) => forFront(y) - forFront(x))) if (a.main && front < 10 && (per[a.s] || 0) < limit[a.s] && now - a.ts < 26 * 3600) { per[a.s] = (per[a.s] || 0) + 1; a.front = ++front; }
   return keep;
 }

@@ -47,8 +47,8 @@ a{color:inherit;text-decoration:none;-webkit-tap-highlight-color:transparent}
 .trouble span{flex:1}
 .trouble button{min-height:44px;padding:0 8px;border:0;background:none;color:var(--red);font-weight:600;text-decoration:underline;white-space:nowrap}
 
-.nav{position:sticky;top:0;z-index:5;display:grid;grid-template-columns:repeat(7,1fr);background:var(--paper);
-  padding:env(safe-area-inset-top) 10px 0;margin-top:4px;border-bottom:1px solid var(--ink)}
+.nav{position:sticky;top:0;z-index:5;display:grid;grid-template-columns:repeat(8,1fr);background:var(--paper);
+  padding:env(safe-area-inset-top) 6px 0;margin-top:4px;border-bottom:1px solid var(--ink)}
 .nav button{min-height:50px;padding:4px 0;border:0;border-bottom:3px solid transparent;background:none;font-size:15px;font-weight:600;line-height:1.25;color:var(--sub);white-space:nowrap}
 .nav button small{display:block;font-size:11px;font-weight:500;font-variant-numeric:tabular-nums}
 .nav button[aria-pressed=true]{color:var(--ink);border-bottom-color:var(--red)}
@@ -69,6 +69,20 @@ main{padding:0 16px}
 .art.read h3,.art.read p,.art.read .meta,.art.read .meta span{color:var(--read)}
 .art.read h3{font-weight:500}
 .art:active{background:var(--card)}
+.art.has-pic{display:grid;grid-template-columns:minmax(0,1fr) 112px;column-gap:12px}
+.art.has-pic h3{grid-column:1;grid-row:1}
+.art.has-pic .pic{grid-column:2;grid-row:1}
+.art.has-pic p,.art.has-pic .meta{grid-column:1/-1}
+.pic{align-self:start;height:84px;margin-top:4px;overflow:hidden;border-radius:3px;background:var(--card)}
+.pic img{display:block;width:100%;height:100%;object-fit:cover;object-position:50% 30%}
+.art.has-pic.lead{display:block}
+.art.lead .pic{height:auto;aspect-ratio:16/9;margin:0 0 12px}
+.art.read .pic{opacity:.55}
+.region{margin-top:16px;font-size:13px;font-weight:700;color:var(--red)}
+.region+.art{padding-top:4px}
+.chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:14px}
+.chips button{flex:1 1 auto;min-height:44px;padding:0 5px;border:1px solid var(--line);border-radius:4px;background:none;font-size:13px;font-weight:600;white-space:nowrap}
+.chips button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--paper)}
 .more{display:block;width:100%;min-height:48px;border:0;border-bottom:1px solid var(--line);background:none;text-align:right;font-size:15px;font-weight:600;color:var(--red)}
 .empty{padding:36px 0;text-align:center;color:var(--sub);font-size:15px}
 

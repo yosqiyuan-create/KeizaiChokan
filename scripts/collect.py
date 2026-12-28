@@ -90,6 +90,18 @@ def parse_date(s):
     return int(d.timestamp())
 
 
+def photo_of(el):
+    """RSSに書いてある写真の場所。写真がない時の代わりの絵は使わない"""
+    for x in el.iter():
+        k = local(x.tag)
+        if k not in ('enclosure', 'thumbnail', 'content', 'image'):
+            continue
+        u = (x.get('url') or (x.text if k == 'image' else '') or '').strip()
+        if u.startswith('https://') and '/default.' not in u and not re.match(r'(audio|video)', x.get('type', '')):
+            return u
+    return ''
+
+
 def parse_feed(raw, now):
     root = ET.fromstring(raw.strip())
     items = []
@@ -113,7 +125,7 @@ def parse_feed(raw, now):
         if ts is None or ts > now + 600:
             continue   # 時刻が分からない記事と未来の記事は載せない
         items.append({'t': title, 'd': clean(f.get('description') or f.get('summary')),
-                      'u': url, 'ts': ts})
+                      'u': url, 'ts': ts, 'i': photo_of(el)})
     if not items:
         raise RuntimeError('RSSは開けましたが、時刻付きの記事が1本もありません')
     return items
@@ -327,6 +339,10 @@ def paper(groups, feeds, now):
         a = {'id': aid(top['u']), 't': top['t'], 'd': desc, 'u': top['u'],
              'm': media_of(top, feeds), 'ts': top['ts'], 's': sec,
              'free': 1 if feeds[top['f']]['free'] else 0, 'p': round(score, 1)}
+        # 写真は、その記事か、同じ媒体の同じ出来事の記事に付いている物だけを使う
+        photo = next((x['i'] for x in g if x.get('i') and media_of(x, feeds) == a['m']), '')
+        if photo:
+            a['i'] = photo
         also, used = [], {a['m']}
         for x in g[1:]:
             m = media_of(x, feeds)
