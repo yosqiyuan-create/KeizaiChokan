@@ -4,7 +4,8 @@ on:
   push:
     branches-ignore: [data]
   schedule:
-    # 日本時間の1日中、15分ごと（GitHubの混み具合で遅れることがある）
+    # 15分ごとの予定だが、GitHubの都合で実際は数時間おきになる。
+    # 新しい記事と相場はアプリ（live.js）がその場で取り、ここの記事は補いに使う
     - cron: '4,19,34,49 * * * *'
   workflow_dispatch:
 

@@ -1,12 +1,15 @@
 'use strict';
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 const SECTIONS = [['front', '1面'], ['keizai', '経済'], ['kigyo', '企業'], ['shijo', '市場'],
   ['seiji', '政治'], ['kokusai', '国際'], ['shakai', '社会']];
-const K = { news: 'kc.news', read: 'kc.read' };
-const STALE_MIN = 180;      // 集めた時刻がこれより古い時は、相場を今の値として出さない
+const K = { news: 'kc.news', read: 'kc.read', base: 'kc.base', live: 'kc.live' };
+const STALE_MIN = 20;       // 取ってからこれだけたった相場は、今の値として出さない
+const FIRST_MS = 2500;      // 「最新」を押してから、遅い所を待つ時間の上限
 const $ = id => document.getElementById(id);
 
-let news = null, tab = 'front', busy = false, appErrors = [], fresh = new Set();
+let news = null, tab = 'front', busy = false, appErrors = [], failed = [], pending = false, fresh = new Set();
+let runs = 0;
+let base = load('kc.base', null), live = load('kc.live', {});
 let read = load(K.read, {});
 
 /* ---------- iPhoneの中の記録 ---------- */
@@ -38,46 +41,80 @@ function places() {
 }
 
 async function getNews(p) {
-  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 15000);
-  try {
-    const r = await fetch(p.url, { cache: 'no-store', headers: p.headers || {}, signal: ctl.signal });
-    const body = await r.text();
-    if (!r.ok) throw new Error(`HTTP ${r.status} ${r.statusText}\n${body.slice(0, 600)}`);
-    const j = JSON.parse(body);
-    if (!Array.isArray(j.articles) || !j.articles.length || !j.generated) throw new Error('記事の入ったデータではありません\n' + body.slice(0, 300));
-    return j;
-  } catch (e) {
-    const why = e.name === 'AbortError' ? '15秒待っても返事がありません' : `${e.name}: ${e.message}`;
-    throw new Error(`取りに行った先：${p.url}\n理由：${why}`);
-  } finally { clearTimeout(timer); }
+  const body = await getText(p.url, 12000, p.headers), j = JSON.parse(body);
+  if (!Array.isArray(j.articles) || !j.articles.length || !j.generated) throw new Error(`取りに行った先：${p.url}\n理由：記事の入ったデータではありません\n${body.slice(0, 300)}`);
+  return j;
+}
+async function getBase() {
+  const errs = [];
+  for (const p of places().flat()) {
+    try {
+      const j = await getNews(p);
+      if (!base || j.generated > base.generated) { base = j; store(K.base, j); }
+      return;
+    } catch (e) { errs.push(e.message); }
+  }
+  throw new Error(errs.join('\n'));
+}
+async function ready() {   // 初めて開いた時は、アプリに入っている記事をまず出す
+  if (!R) setRules(JSON.parse(await getText('rules.json', 8000)));
+  if (!base) { base = await getNews({ url: 'data/news.json' }); }
+}
+
+function build(quotes) {
+  const now = Math.floor(Date.now() / 1000), old = news || { markets: [] };
+  const b = base || { generated: now, articles: [], sources: [], markets: [] };
+  const markets = LIVE_QUOTES.map(q => {
+    // いま取れた値 → 前に取れた値 → 集めてある値 の中で、一番新しい時刻の物。古い物は「前回」と出す
+    const c = [quotes[q.id], old.markets.find(m => m.id === q.id && m.ok), b.markets.find(m => m.id === q.id && m.ok)].filter(Boolean)
+      .map(m => ({ got: b.generated, ...m }));
+    if (!c.length) return { ...q, ok: false };
+    return quotes[q.id] ? c[0] : c.sort((x, y) => y.ts - x.ts)[0];
+  });
+  return { generated: now, articles: mergeNews(b, Object.values(live).flat()), sources: b.sources, markets };
 }
 
 async function refresh(byButton) {
   if (busy) return;
-  busy = true; appErrors = [];
-  $('latestBtn').disabled = true; $('latestBtn').textContent = '取得中';
-  let got = null;
-  const all = places();
-  for (const group of all) {
-    for (const p of group) {
-      try { got = await getNews(p); break; } catch (e) { note(`${p.name}から記事が取れません`, e); }
-    }
-    // 控えの取り先で新しい記事が取れた時は、エラーにしない
-    if (got) { if (group !== all[all.length - 1] || all.length === 1) appErrors = []; break; }
+  const run = ++runs;
+  busy = true; pending = false;
+  const errs = [], ng = [], quotes = {};
+  const btn = $('latestBtn'); btn.classList.remove('has-new'); btn.disabled = true; btn.textContent = '取得中';
+  const shown = new Set(news ? news.articles.flatMap(ids) : []), first = !news;
+  let got = 0, newsOk = 0;
+  try { await ready(); } catch (e) { errs.push(`【アプリの部品】\n${e.message}`); }
+  if (first && base && R && run === runs) { news = build(quotes); render(); }
+  const task = (name, p, quiet) => p.then(() => { got++; }, e => { if (!quiet) ng.push(name); errs.push(`【${name}】\n${new Date().toLocaleString('ja-JP')}\n${e.message}`); });
+  const qs = Promise.all(LIVE_QUOTES.map(q => task('相場 ' + q.name, getLiveQuote(q).then(m => { quotes[q.id] = m; }))))
+    .then(() => { if (news && run === runs) { news.markets = build(quotes).markets; renderMarkets(); } });   // 相場は届きしだい出す
+  const main = LIVE.filter(s => !s.extra).map(s => task(s.name, getLiveNews(s).then(l => { live[s.id] = l; newsOk++; })));
+  const rest = [...LIVE.filter(s => s.extra).map(s => task(s.name, getLiveNews(s).then(l => { live[s.id] = l; }), true)),
+    task('自動収集の記事', getBase(), true)];
+  const show = () => {
+    if (!R || (!base && !Object.values(live).flat().length)) return;
+    news = build(quotes);
+    if (!first) fresh = new Set(news.articles.filter(a => !ids(a).some(i => shown.has(i))).map(a => a.id));
+    store(K.live, live); store(K.news, news);
+  };
+  const paint = () => {
+    appErrors = errs; failed = ng;
+    // 読んでいる途中で並びが変わらないよう、下まで進んでいる時は「最新」に印だけ付ける
+    if (byButton || first || scrollY < 200) { render(); pending = false; }
+    else { pending = fresh.size > 0; btn.classList.toggle('has-new', pending); renderHead(); renderMarkets(); renderTrouble(); }
+  };
+  const every = Promise.all([qs, ...main, ...rest]);
+  await Promise.race([every, new Promise(r => setTimeout(r, FIRST_MS))]);
+  show(); paint();
+  btn.disabled = false; btn.textContent = '最新';
+  if (byButton) {
+    scrollTo(0, 0);
+    toast(newsOk ? `${F.hm.format(new Date())}の紙面です（新着${fresh.size}本）` : '新しい記事が取れません。前回の記事を出しています');
   }
-  const before = news;
-  if (got && (!before || got.generated > before.generated)) {
-    const known = new Set(before ? before.articles.flatMap(ids) : []);
-    fresh = new Set(before ? got.articles.filter(a => !ids(a).some(i => known.has(i))).map(a => a.id) : []);
-    news = got; store(K.news, got);
-    if (byButton) { toast(`${when(got.generated)}の紙面にしました（新着${fresh.size}本）`); scrollTo(0, 0); }
-  } else if (byButton) {
-    toast(got ? `いま出ている紙面が最新です（${when(news.generated)}）`
-      : news ? '新しい記事が取れません。前回の記事を出しています' : '記事が取れません');
-  }
-  busy = false;
-  $('latestBtn').disabled = false; $('latestBtn').textContent = '最新';
-  render();
+  busy = false; renderMarkets();
+  const done = got + errs.length;
+  await every;
+  // 時間内に届かなかった分を足す。その間に「最新」がもう一度押されていたら、そちらに任せる
+  if (got + errs.length > done && run === runs) { show(); byButton = false; paint(); }
 }
 
 /* ---------- 画面 ---------- */
@@ -97,18 +134,17 @@ function renderHead() {
   d.append(el('b', '', F.day.format(new Date())));
   if (news) {
     const n = news.articles.filter(isRead).length;
-    d.append(`${when(news.generated)}版　読了 ${n}/${news.articles.length}`);
+    d.append(`${when(news.generated)}更新　読了 ${n}/${news.articles.length}`);
   }
 }
 
 function renderMarkets() {
   const box = $('markets'); box.textContent = '';
   if (!news) return;
-  const stale = Date.now() / 1000 - news.generated > STALE_MIN * 60;
   for (const m of news.markets || []) {
     const q = el('div', 'q'); q.append(el('div', 'n', m.name));
     const num = v => v.toLocaleString('ja-JP', { minimumFractionDigits: m.dg, maximumFractionDigits: m.dg });
-    const last = m.ok ? { price: m.price, ts: m.ts } : m.last;
+    const last = m.ok ? { price: m.price, ts: m.ts } : m.last, stale = Date.now() / 1000 - (m.got || 0) > STALE_MIN * 60;
     if (m.ok && !stale) {
       q.append(el('div', 'v', num(m.price)));
       if (m.prev) {
@@ -118,30 +154,23 @@ function renderMarkets() {
       q.append(el('div', 'w', `${whenFull(m.ts)}${m.unit ? '・' + m.unit : ''}`));
     } else {
       q.classList.add('old');
-      q.append(el('div', 'v', m.ok ? '更新待ち' : '取得できず'));
+      q.append(el('div', 'v', busy ? '取得中' : '取得できず'));
       if (last) q.append(el('div', 'w', `前回 ${num(last.price)}`), el('div', 'w', whenFull(last.ts)));
     }
     box.append(q);
   }
 }
 
-function failures() {
-  const src = news ? news.sources.filter(s => !s.ok) : [];
-  const mk = news ? (news.markets || []).filter(m => !m.ok) : [];
-  return { src, mk };
-}
+const colFail = () => (base ? base.sources.filter(s => !s.ok) : []);
 function renderTrouble() {
-  const { src, mk } = failures(), t = [];
-  if (appErrors.length) t.push(news ? '新しい記事が取れません（前回の記事を表示中）' : '記事が取れません');
-  if (src.length || mk.length) t.push('取れなかった所：' + [...src, ...mk].map(s => s.name).join('、'));
-  $('trouble').hidden = !t.length;
-  $('troubleText').textContent = t.join('　');
+  const names = [...new Set([...failed, ...colFail().map(s => s.name)])];
+  $('trouble').hidden = !names.length && news;
+  $('troubleText').textContent = names.length ? '取れなかった所：' + names.join('、') : '記事が取れません';
 }
 function errorText() {
-  const { src, mk } = failures();
   return [`経済朝刊 v${VERSION}`, `表示中の紙面：${news ? new Date(news.generated * 1000).toLocaleString('ja-JP') : 'なし'}`, ...appErrors,
-    ...src.map(s => `【${s.name}】\n取りに行った先：${s.url}\n理由：${s.err}\n前回取れた時刻：${s.lastOk ? whenFull(s.lastOk) : 'なし'}`),
-    ...mk.map(m => `【相場 ${m.name}】\n理由：${m.err}`), `端末：${navigator.userAgent}`].join('\n\n');
+    ...colFail().map(s => `【${s.name}】\n取りに行った先：${s.url}\n理由：${s.err}\n前回取れた時刻：${s.lastOk ? whenFull(s.lastOk) : 'なし'}`),
+    `端末：${navigator.userAgent}`].join('\n\n');
 }
 
 function renderNav() {
@@ -170,7 +199,8 @@ function card(a, lead) {
   if (fresh.has(a.id)) m.append(el('span', 'new', '新着'));
   m.append(el('span', '', a.m), el('span', '', when(a.ts)));
   if (a.free) m.append(el('span', 'free', '無料で全文'));
-  if (a.also) m.append(el('span', '', `ほか ${a.also.slice(0, 3).map(x => x.m).join('、')}${a.also.length > 3 ? `など${a.also.length}媒体` : ''}`));
+  const others = [...new Set((a.also || []).map(x => x.m))].filter(x => x !== a.m);
+  if (others.length) m.append(el('span', '', `ほか ${others.slice(0, 3).join('、')}${others.length > 3 ? `など${others.length}媒体` : ''}`));
   c.append(m);
   const mark = () => {
     const now = Date.now(); for (const i of ids(a)) read[i] = now;
@@ -221,7 +251,10 @@ $('copyBtn').onclick = async () => {
   setTimeout(() => { $('copyBtn').textContent = '全文をコピー'; }, 2500);
 };
 
-$('latestBtn').onclick = () => refresh(true);
+$('latestBtn').onclick = () => {
+  if (pending) { pending = false; $('latestBtn').classList.remove('has-new'); render(); scrollTo(0, 0); }
+  refresh(true);
+};
 
 /* ---------- アプリの更新 ---------- */
 let reg = null, applying = false;
@@ -261,10 +294,9 @@ $('updateBtn').onclick = async () => {
 
 /* ---------- 始まり ---------- */
 news = load(K.news, null);
-render();
+busy = true; render(); busy = false;   // 前回の紙面をすぐ出してから、新しい記事を取りに行く
 refresh(false);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
-  // 読んでいる途中で並びが変わらないよう、しばらく離れていた時だけ取り直す
-  if (!news || Date.now() / 1000 - news.generated > 3600) refresh(false); else { renderHead(); renderMarkets(); }
+  if (!news || Date.now() / 1000 - news.generated > 120) refresh(false);
 });

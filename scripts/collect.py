@@ -32,7 +32,6 @@ WINDOW_H = 36        # 紙面に載せる時間の幅
 KEEP_H = 72          # 手元に残す時間の幅（失敗した媒体の前回分に使う）
 MIN_ARTICLES = 120   # これより少ない時は時間の幅を広げる
 DESC_MAX = 110
-OTHER, SAME = 0.33, 0.42   # 同じ出来事とみなす近さ（別の媒体どうし、同じ媒体どうし）
 
 
 # ---------- 取得 ----------
@@ -172,34 +171,13 @@ def fetch_quote(q):
 
 
 # ---------- 面の振り分け ----------
-W = {
-    'keizai': {3: '日銀 金利 利上げ 利下げ 物価 賃上げ 賃金 GDP 消費者物価 景気 短観 インフレ デフレ 金融政策 '
-                  '有効求人倍率 失業率 家計調査 春闘 最低賃金 国債 経済指標 長期金利 予算案 税収',
-               2: '経済 消費税 雇用 増税 減税 財政 補助金 年金 電気代 ガソリン 値上げ 値下げ 家計 '
-                  '人手不足 倒産 コメ 住宅ローン 地価 観光 訪日 生産性 財務省 経産省 日本銀行 設備投資'},
-    'kigyo': {3: '決算 買収 提携 合併 経営統合 TOB 上場 新製品 新型 社長 CEO 人事 純利益 営業利益 赤字 黒字 '
-                 'リストラ 早期退職 子会社 業績 M&A 資本提携 民事再生',
-              2: '発売 企業 会社 メーカー 工場 出店 閉店 事業 トヨタ 日産 ホンダ ソニー ソフトバンク 楽天 '
-                 '半導体 EV 店舗 コンビニ スーパー 銀行 生保 経営 新会社 撤退 参入 開発 商社 ブランド 業界'},
-    'shijo': {3: '日経平均 株価 円相場 円安 円高 ダウ NY株 ナスダック 東証 為替 原油 WTI 金価格 金先物 TOPIX '
-                 '続伸 続落 反発 反落 ドル円 株式市場 S&P 米国株 終値 寄り付き 前場 後場 大引け ビットコイン',
-              2: '相場 投資家 株式 株高 株安 債券 利回り 投信 NISA 銘柄 市場 日本株 先物 配当 暗号資産'},
-    'seiji': {3: '国会 選挙 首相 内閣 閣議 自民 立民 公明 維新 国民民主 野党 与党 衆院 参院 法案 総裁 '
-                 '官房長官 外相 防衛相 財務相 政権 知事選 解散 支持率',
-              2: '政府 大臣 議員 政治 政策 与野党 外務省 防衛省 知事 官邸 改正 党首 代表質問'},
-    'kokusai': {3: 'トランプ 米国 アメリカ 中国 EU 欧州 ロシア ウクライナ イスラエル ガザ イラン 中東 関税 韓国 '
-                   '北朝鮮 台湾 停戦 FRB NATO 国連 制裁 インド 習近平 プーチン',
-                2: '米 英国 イギリス ドイツ フランス 戦争 貿易 輸出規制 世界 海外 大統領 サウジ シリア '
-                   'ベトナム タイ ブラジル 空爆 攻撃 外交 ホワイトハウス 香港 インドネシア'},
-    'shakai': {3: '逮捕 死亡 殺人 地震 津波 火災 事故 容疑者 豪雨 台風 遺体 判決 噴火 起訴 強盗 行方不明 重体 大雪',
-               2: '警察 裁判 被害 避難 詐欺 救助 消防 感染 医療 学校 警報 災害 停電'},
-}
+# 言葉の一覧は、アプリ（live.js）と同じ rules.json を使う
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'rules.json'), encoding='utf-8') as _f:
+    RULES = json.load(_f)
+W = {s: {int(p): ws for p, ws in d.items()} for s, d in RULES['words'].items()}
 WORDS = {s: [(w, p) for p, ws in d.items() for w in ws.split()] for s, d in W.items()}
 ECON = [w for s in ('keizai', 'kigyo', 'shijo') for w, p in WORDS[s]] + ['関税', '貿易', 'FRB', '輸出', '投資']
-JAPAN_ECON = ('日本', '関税', '貿易', '原油', '半導体', '輸出', 'FRB', '金利', 'レアアース', '円', '海峡', '日米', '日中', '供給')
-BIG = ('地震 津波 噴火 豪雨 台風 大雪 特別警報 死亡 殺人 遺体 爆発 墜落 脱線 強盗 立てこもり 判決 大規模 緊急').split()
-SOFT = re.compile(r'ボクシング|KO勝ち|男子|女子|柔道|卓球|テニス|映画|シネマ|音楽|動静|歌会始|クリスマスプレゼント|成績が伸び|占い|グラビア|熱愛|アイドル|俳優|女優|芸能|プロ野球|大リーグ|MLB|サッカー|Jリーグ|五輪|駅伝|ゴルフ|'
-                  r'レシピ|恋愛|結婚相手|ドラマ|漫画|アニメ|声優|ダイエット|フィギュア|大谷|W杯|相撲|競馬')
+JAPAN_ECON, BIG, SOFT = RULES['japan'], RULES['big'], re.compile(RULES['soft'])
 
 
 def nrm(s):
@@ -280,7 +258,7 @@ def cluster(items, feeds):
             if shared[j] < 3 or abs(items[j]['ts'] - it['ts']) > 30 * 3600:
                 continue
             same = media_of(items[j], feeds) == media_of(it, feeds)
-            if v >= (SAME if same else OTHER) and v > bs:
+            if v >= (RULES['same'] if same else RULES['other']) and v > bs:
                 best, bs = where[j], v
         if best is None:
             best = len(groups)
@@ -370,7 +348,7 @@ def paper(groups, feeds, now):
     front, per = 0, Counter()
     limit = {'keizai': 4, 'kigyo': 3, 'shijo': 2, 'seiji': 2, 'kokusai': 3, 'shakai': 1}
     for a in keep:
-        main_story = a.pop('main', 0)
+        main_story = a.get('main', 0)
         if main_story and front < 10 and per[a['s']] < limit[a['s']] and now - a['ts'] < 26 * 3600:
             per[a['s']] += 1
             front += 1

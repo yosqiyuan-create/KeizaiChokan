@@ -1,7 +1,7 @@
 /* 経済朝刊：画面の部品だけを保存する。記事（news.json）は app.js が保存する */
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 const CACHE = 'keizaichokan-v' + VERSION;
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest',
+const SHELL = ['./', 'index.html', 'style.css', 'live.js', 'app.js', 'rules.json', 'manifest.webmanifest',
   'icons/icon192.png', 'icons/icon512.png', 'icons/apple180.png'];
 
 self.addEventListener('install', e => {
